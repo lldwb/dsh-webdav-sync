@@ -3,6 +3,32 @@
 本插件的版本号同时出现在 `package.json` 与 `index.js` 的 `PLUGIN_VERSION`（测试会断言两者一致），
 设置页「状态」里显示的版本号来自后者。
 
+## 0.1.12 — 2026-12-12
+
+### 适配 DSH 0.3.0-rc.1：RPC 通道改用路由级认证，去掉 handler 内的 `connection.admit`
+
+0.3.0-rc.1 的 `WebRoute` 新增 `auth?: WebAuthenticationRule`，**缺省即 `'required'`**，且
+`authorize()` 在调用 handler **之前**执行。同一版本里 `connection.admit()` 会去读**调用方上下文**
+的服务 `connection.authentication`；插件没有 inject 它时 Cordis 直接抛
+`cannot get property "connection.authentication" without inject`。
+
+旧实现在 handler 里调 `admit()`，于是**已通过前置认证的同源请求被回 500**：
+
+```
+POST /dsh-webdav-sync/status → 500
+admission failed: Error: cannot get property "connection.authentication" without inject
+```
+
+- RPC 路由显式声明 `auth: 'required'`（不再依赖缺省值）；
+- 删除 handler 内的 `connection.admit(req)` 及其 401/403 分支——准入已由 webServer 前置完成；
+- `createRpcHandler()` 的第四个参数（原 `admission.peer`）随之去掉，handler 本来就不消费它；
+- 新增 `test/rpc-channel.test.mjs`（3 条）：路由 `auth === 'required'`、**handler 不再调 admit**
+  （夹具的 `admit` 一调就抛，正常请求必须仍 200）、未准入请求由前置认证拦下。
+
+验证：`node --test` 85 项全过；真实 web 沙箱（devkit `rc1-client-ui`，web 模板）重启后：
+同源 `POST /dsh-webdav-sync/status` → **200** 且返回真实状态（`version 0.1.11`、`remotePath /dsh-sync/v1/default`）；
+不带凭据 `curl` 同端点 → **401**（不是 500）。
+
 ## 0.1.11 — 2026-12-01
 
 ### 修：版本号重写后 `PLUGIN_VERSION` 未同步

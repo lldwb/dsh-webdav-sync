@@ -61,6 +61,16 @@ npm install     # 或 pnpm install
 
 装好后打开「设置 → 插件」，应能看到「WebDAV 云同步」卡片。
 
+## 生效方式
+
+| 改了什么 | 怎么生效 |
+|---|---|
+| 设置页里的地址 / 账号 / 密码引用 / 超时 / 自动同步开关 | 下一次操作或下一个自动同步周期即按新值工作（Host 每次现读配置） |
+| Host 半（`index.js`、`lib/**`、`cordis.patch.yml`） | **重启 DSH 应用**（插件模块被 Loader 缓存）；根 `cordis.patch.yml` 还改了行结构，更必须重启 |
+| 浏览器半（`client.js`） | 桌面版按 **F12** 打开 DevTools，在 Console 执行 `location.reload()`（只重载渲染进程，不中断会话/子代理）；`dsh web` 直接刷新页面 |
+
+重启会 dispose 正在跑的子代理（那一轮以 aborted/disposed 收场、不产生完成通知），重启前先确认没有在跑的回合。
+
 ## 配置
 
 设置页：**设置 → 插件 → WebDAV 云同步**（由导出的 schemastery `Config` 自动生成）。也可以直接改

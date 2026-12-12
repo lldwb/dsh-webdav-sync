@@ -114,7 +114,7 @@ export function resolveBaseUrl(options) {
 export const REMOTE_LAYOUT_VERSION = 'v1';
 
 /** 插件版本（与 package.json 对齐，测试会断言）。 */
-export const PLUGIN_VERSION = '0.1.11';
+export const PLUGIN_VERSION = '0.1.12';
 
 /** profile 目录里参与同步的配置文件。 */
 export const PROFILE_CONFIG_FILES = [
@@ -1443,8 +1443,9 @@ const MAX_RPC_BODY_BYTES = 64 * 1024;
  * `owner.effect(() => owner.webServer.register(route))`，其中 owner 是调用方
  * fiber 的 ctx；调用方没有同时 inject `webServer` 时，这次属性访问会抛
  * `"cannot get property \"webServer\" without inject"`，表现为客户端拿到
- * **HTTP 405**（请求落到 SPA fallback）。这里显式注册 prefix 路由，并复用
- * Connection 的公开认证入口 `admit()`，请求/响应信封与官方 RPC carrier 一致。
+ * **HTTP 405**（请求落到 SPA fallback）。这里显式注册 prefix 路由，认证交给
+ * webServer 的路由级 `auth: 'required'`（0.3.0-rc.1 起在 handler 之前执行），
+ * 请求/响应信封与官方 RPC carrier 一致。
  *
  * @param {object} ctx Cordis 上下文。
  * @param {object} config 行配置。
@@ -1465,29 +1466,18 @@ export function installRpcChannel(ctx, config, runtime) {
         const dispose = webServer.register({
           kind: 'prefix',
           path: RPC_CHANNEL,
-          // 路由级认证：DSH 0.2.2-rc.5 的 `WebRoute` 只有 `kind` / `path` / `handler`
-          // 三个字段（`packages/host/webserver/src/index.ts` 的
-          // `register(route: WebRoute | WebResourceRoute)`），**没有 `auth` 字段，也没有
-          // 路由级准入逻辑**。这条 RPC 的唯一准入就是下面 handler 里的
-          // `connection.admit(req)`：未通过时写 401/403（rc.5 的 `PeerAdmission` 只有
-          // `{ peer }` 或 `{ rejection: 401 | 403 }`，没有 503）。**admit 绝不能删**。
-          // 旧版曾在这里写 `auth: 'required'`；rc.5 的 `register()` 只做 kind/path
-          // 去重后把 route 原样存表，该键被静默忽略、不产生任何认证效果，本次删除，
-          // 避免让人误以为这条通道有路由级认证。
+          // 路由级认证：DSH 0.3.0-rc.1 的 `WebRoute` 有 `auth`，**缺省就是 'required'**，
+          // 由 webServer 在调用 handler **之前**完成准入（未通过直接 401/403/503，请求根本
+          // 到不了这里）。显式写出来，是为了让「这条通道必须有凭据」成为契约的一部分，
+          // 而不是依赖一个缺省值。
+          //
+          // 为什么 handler 里不再调 `connection.admit(req)`：0.3.0-rc.1 的 `admit()` 会去读
+          // **调用方上下文**的服务 `connection.authentication`；插件没有 inject 它时 Cordis
+          // 直接抛 `cannot get property "connection.authentication" without inject`，表现是
+          // 已通过前置认证的同源请求也被回 500（`admission failed: ...`）。前置认证此时已经
+          // 跑过，再调一次既多余、又会把正常请求打挂。
+          auth: 'required',
           handler: async (req, res) => {
-            let admission;
-            try {
-              admission = connection.admit(req);
-            } catch (error) {
-              res.writeHead(500);
-              res.end(`admission failed: ${String(error)}`);
-              return;
-            }
-            if ('rejection' in admission) {
-              res.writeHead(admission.rejection);
-              res.end(admission.rejection === 401 ? 'unauthorized' : 'forbidden');
-              return;
-            }
             if (req.method !== 'POST') {
               res.writeHead(404);
               res.end('not found');
@@ -1527,7 +1517,6 @@ export function installRpcChannel(ctx, config, runtime) {
                 String(request?.method ?? endpoint),
                 request?.payload,
                 controller.signal,
-                admission.peer,
               );
             } catch (error) {
               res.writeHead(500);
