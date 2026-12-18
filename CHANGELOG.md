@@ -3,6 +3,17 @@
 本插件的版本号同时出现在 `package.json` 与 `index.js` 的 `PLUGIN_VERSION`（测试会断言两者一致），
 设置页「状态」里显示的版本号来自后者。
 
+## 0.2.0 — 2026-12-18
+
+### 功能改造：同步 home 级 `cordis.patch.yml`；设置页迁入官方行配置槽位
+
+- **同步 `$DSH_HOME/cordis.patch.yml`**：`index.js` 的 `HOME_CONFIG_FILES` 与 `lib/apply.mjs` 的 `ALLOWED_HOME_FILES` 加入 `cordis.patch.yml`；`collectConfigEntries` / 自动同步监听（`shouldTriggerForPath` 按 `HOME_CONFIG_FILES` 精确匹配单层文件名）随快照采集该文件，下载时写入并备份到 `backups/<时间戳>/home/cordis.patch.yml`。只允许 `$DSH_HOME` 根下这个单文件，`home/cordis.yml`、`home/子目录/...`、`..` 路径与 zip 其它越权条目继续被拒绝；下载路径校验（规范化 + `resolveInsideRoot` + `realpath`）不变。
+- **README**：补充 home 级配置层说明——DSH 的应用顺序为 bundle patch → profile `cordis.patch.yml` → home `cordis.patch.yml` → `--patch`，后者对同名行整块替换 `config`（不深合并），因此 home 层优先于 profile patch，且影响本机所有 profile；写明下载覆盖、自动备份、回滚步骤、多设备最后上传者为准的冲突风险与单文件白名单边界。
+- **UI 槽位迁移**：`client.js` 的配置页从旧内置插件列表槽位迁到官方插件页的 `plugins.row.config`（key 为 `dsh-webdav-sync#webdav-sync`），按 `PluginConfigViewProps` 的 `view: 'summary' | 'page'` 分别返回一句摘要与带保存/动作的完整表单（`WebdavSyncCard` 已有视图分支）；删除旧槽位的 `id` / `order: 42` / `label` 注册，`client.js` 不残留旧槽位名。保留 `SETTINGS_NS = 'webdav-sync'`、`configForms.whileServed([SETTINGS_NS])`、凭据引用更新订阅、轮询/表单/effect 生命周期与注入动作；`__DSH_PLUGIN_ITEM_ARTWORK__` 兼容登记保留（`test/client-artwork.test.mjs` 仍依赖，图标仍由包根 `icon.svg` 提供）。
+- **测试**：`test/e2e.test.mjs` 扩展：快照/zip 采集包含 `home/cordis.patch.yml`（含内容）、上传/下载 round-trip（恢复原内容 + 备份被覆盖内容）、home 白名单只放行 `cordis.patch.yml` 并拒绝其它 home 路径与穿越、`HOME_CONFIG_FILES` / `ALLOWED_HOME_FILES` 单一来源防漂移、备份失败时在任何写入前中止、RPC 并发下载第二个请求返回 `BUSY` 且首个完成后释放；新增 `test/client-slots.test.mjs`（vm 加载真实 `client.js`）验证槽位名/key/无旧槽位残留/`whileServed`/凭据订阅注入，以及 `summary` 与 `page` 视图渲染和卸载 cleanup；`test/client-artwork.test.mjs` 更新注释措辞。
+- **版本**：`package.json` 0.1.12 → 0.2.0；`index.js` 的 `PLUGIN_VERSION` 同步为 0.2.0。
+- **验证**：全量 `node --test "test/**/*.test.mjs"` **91 项通过 / 0 失败**；devkit 静态门禁 `check-client-bundle`、`check-plugin-locale`、`check-tool-names`、`check-plugin-lint` 全部通过。真实 Loader/UI 沙箱回归与安装留给统一发布验收。
+
 ## 0.1.12 — 2026-12-12
 
 ### 适配 DSH 0.3.0-rc.1：RPC 通道改用路由级认证，去掉 handler 内的 `connection.admit`

@@ -17,10 +17,17 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, before, test } from 'node:test';
 
-import { applySnapshot } from '../lib/apply.mjs';
+import {
+  ALLOWED_HOME_FILES,
+  ALLOWED_PROFILE_FILES,
+  applySnapshot,
+} from '../lib/apply.mjs';
 import { normalizeRelativeZipPath } from '../lib/snapshot.mjs';
+import { zipRead } from '../lib/zip.mjs';
 
 import {
+  HOME_CONFIG_FILES,
+  PROFILE_CONFIG_FILES,
   buildLocalSnapshot,
   buildStatus,
   createRpcHandler,
@@ -46,6 +53,16 @@ test('PLUGIN_VERSION 与 package.json 的 version 一致（不硬编码版本号
   assert.equal(typeof PLUGIN_VERSION, 'string');
   assert.ok(PLUGIN_VERSION.length > 0);
   assert.equal(PLUGIN_VERSION, pkg.version, 'index.js 的 PLUGIN_VERSION 必须与 package.json 同步升级');
+});
+
+test('同步白名单单一来源：HOME_CONFIG_FILES 与 ALLOWED_HOME_FILES 一致且只放行 home/cordis.patch.yml', () => {
+  assert.deepEqual([...ALLOWED_HOME_FILES].sort(), [...HOME_CONFIG_FILES].sort());
+  assert.deepEqual([...ALLOWED_PROFILE_FILES].sort(), [...PROFILE_CONFIG_FILES].sort());
+  assert.ok(HOME_CONFIG_FILES.includes('cordis.patch.yml'), '必须同步 home 级 cordis.patch.yml');
+  for (const forbidden of ['cordis.yml', 'profiles/cordis.patch.yml', 'sub/cordis.patch.yml', 'package.json']) {
+    assert.equal(HOME_CONFIG_FILES.includes(forbidden), false, `home 白名单不得放行 ${forbidden}`);
+    assert.equal(ALLOWED_HOME_FILES.has(forbidden), false, `home 白名单不得放行 ${forbidden}`);
+  }
 });
 
 // ─── WebDAV mock ────────────────────────────────────────────
@@ -130,6 +147,7 @@ function createMockWebDav() {
 // ─── 夹具 ───────────────────────────────────────────────────
 
 const fixtures = {};
+const HOME_PATCH_ORIGINAL = '- id: shared-home\n  config:\n    enabled: true\n';
 
 before(async () => {
   fixtures.root = await mkdtemp(path.join(tmpdir(), 'dsh-webdav-sync-test-'));
@@ -154,6 +172,7 @@ before(async () => {
   await writeFile(path.join(fixtures.profileDir, 'cordis.patch.yml'), '- id: demo\n  name: demo-plugin\n');
   await writeFile(path.join(fixtures.profileDir, 'cordis.yml'), '[]\n');
   await writeFile(path.join(fixtures.profileDir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+  await writeFile(path.join(fixtures.dshHome, 'cordis.patch.yml'), HOME_PATCH_ORIGINAL);
   await writeFile(path.join(fixtures.dshHome, '.credentials.yaml'), 'version: 1\nkeys:\n  DEMO_KEY: demo-value\n');
   await writeFile(path.join(fixtures.pluginDir, 'package.json'), '{"name":"demo-plugin","version":"0.0.1"}\n');
   await writeFile(path.join(fixtures.pluginDir, 'index.js'), 'export const name = "demo-plugin";\n');
@@ -232,6 +251,9 @@ test('平台相关纯函数：远端目录清洗与监听过滤', () => {
   assert.equal(shouldTriggerForPath('.plugin-manager/logs/a.log', 'profile'), false);
   assert.equal(shouldTriggerForPath('plugins/demo/index.js', 'profile'), true);
   assert.equal(shouldTriggerForPath('.credentials.yaml', 'home'), true);
+  assert.equal(shouldTriggerForPath('cordis.patch.yml', 'home'), true);
+  assert.equal(shouldTriggerForPath('profiles\\test-profile\\cordis.patch.yml', 'home'), false);
+  assert.equal(shouldTriggerForPath('cordis.yml', 'home'), false);
   assert.equal(shouldTriggerForPath('cache/x', 'home'), false);
   assert.equal(shouldTriggerForPath(undefined, 'profile'), false);
 
@@ -253,11 +275,16 @@ test('buildLocalSnapshot：配置文件 + 插件包内容（排除 node_modules/
   const paths = snapshot.configFiles.map((file) => file.path).sort();
   assert.deepEqual(paths, [
     'home/.credentials.yaml',
+    'home/cordis.patch.yml',
     'profile/cordis.patch.yml',
     'profile/cordis.yml',
     'profile/package.json',
     'profile/pnpm-lock.yaml',
   ]);
+  const configZipEntries = zipRead(snapshot.configZip.bytes);
+  const homePatchEntry = configZipEntries.find((entry) => entry.name === 'home/cordis.patch.yml');
+  assert.ok(homePatchEntry, 'config.zip 必须包含 home/cordis.patch.yml');
+  assert.equal(Buffer.from(homePatchEntry.bytes).toString('utf8'), HOME_PATCH_ORIGINAL);
   const pluginPaths = snapshot.pluginFiles.map((file) => file.path);
   assert.ok(pluginPaths.includes('demo-plugin/index.js'));
   assert.ok(pluginPaths.includes('demo-plugin/package.json'));
@@ -279,6 +306,20 @@ test('buildLocalSnapshot：配置文件 + 插件包内容（排除 node_modules/
     maxPluginBytes: 20 * 1024 * 1024,
   });
   assert.equal(again.snapshotId, snapshot.snapshotId);
+
+  // syncCredentials=false 只排除凭据文件，home 级 cordis.patch.yml 仍随配置同步。
+  const withoutCredentials = await buildLocalSnapshot({
+    profileDir: fixtures.profileDir,
+    dshHome: fixtures.dshHome,
+    profileName: 'test-profile',
+    deviceName: 'Test Device',
+    dshVersion: '0.0.0',
+    syncCredentials: false,
+    maxPluginBytes: 20 * 1024 * 1024,
+  });
+  const withoutCredentialsPaths = withoutCredentials.configFiles.map((file) => file.path);
+  assert.ok(withoutCredentialsPaths.includes('home/cordis.patch.yml'));
+  assert.equal(withoutCredentialsPaths.includes('home/.credentials.yaml'), false);
 });
 
 test('uploadSnapshot：按 config → plugins → manifest 顺序写入远端并记录状态', async () => {
@@ -296,6 +337,10 @@ test('uploadSnapshot：按 config → plugins → manifest 顺序写入远端并
   assert.equal(manifest.protocolVersion, 1);
   assert.ok(fixtures.files.has(`${dir}/config.zip`));
   assert.ok(fixtures.files.has(`${dir}/plugins.zip`));
+  const uploadedConfig = zipRead(fixtures.files.get(`${dir}/config.zip`).bytes);
+  const uploadedHomePatch = uploadedConfig.find((entry) => entry.name === 'home/cordis.patch.yml');
+  assert.ok(uploadedHomePatch, '上传的 config.zip 必须包含 home/cordis.patch.yml');
+  assert.equal(Buffer.from(uploadedHomePatch.bytes).toString('utf8'), HOME_PATCH_ORIGINAL);
 
   const state = await readState(fixtures.dshHome);
   assert.equal(typeof state.lastSyncAt, 'number');
@@ -306,17 +351,26 @@ test('uploadSnapshot：按 config → plugins → manifest 顺序写入远端并
 test('downloadSnapshot：恢复远端内容、写备份、保留本地新增文件以外的一切', async () => {
   // 上传后再改本地：protocol 快照里应恢复回上传时的版本。
   await writeFile(path.join(fixtures.profileDir, 'cordis.patch.yml'), '- id: changed\n');
+  const changedHomePatch = '- id: changed-home\n  config:\n    enabled: false\n';
+  await writeFile(path.join(fixtures.dshHome, 'cordis.patch.yml'), changedHomePatch);
   const result = await downloadSnapshot(fixtures.ctx, fixtures.options);
   assert.equal(result.action, 'download');
   assert.equal(result.requiresRestart, true);
-  assert.ok(result.written >= 5);
+  assert.ok(result.written >= 6);
 
   const restored = await readFile(path.join(fixtures.profileDir, 'cordis.patch.yml'), 'utf8');
   assert.equal(restored, '- id: demo\n  name: demo-plugin\n', '应恢复为远端快照内容');
+  assert.equal(
+    await readFile(path.join(fixtures.dshHome, 'cordis.patch.yml'), 'utf8'),
+    HOME_PATCH_ORIGINAL,
+    'home 级 cordis.patch.yml 应恢复为远端快照内容',
+  );
 
   // 备份目录里应有被覆盖文件的副本（旧内容），且路径与 zip 内相对路径一致
   const backedPatch = await readFile(path.join(result.backupDir, 'profile', 'cordis.patch.yml'), 'utf8');
   assert.equal(backedPatch, '- id: changed\n', '备份里应是被覆盖前的旧内容');
+  const backedHomePatch = await readFile(path.join(result.backupDir, 'home', 'cordis.patch.yml'), 'utf8');
+  assert.equal(backedHomePatch, changedHomePatch, '备份里应保留覆盖前的 home/cordis.patch.yml');
   const backedCredentials = await readFile(path.join(result.backupDir, 'home', '.credentials.yaml'), 'utf8');
   assert.match(backedCredentials, /DEMO_KEY/u);
 
@@ -465,6 +519,87 @@ test('applySnapshot：配置文件白名单（拒绝 sessions/node_modules 等�
   } finally {
     await rm(fx.root, { recursive: true, force: true });
   }
+});
+
+test('applySnapshot：home 白名单只放行 cordis.patch.yml，拒绝其它 home 路径与路径穿越', async () => {
+  const fx = await makeApplyFixture();
+  try {
+    await mkdir(path.join(fx.dshHome, 'sub'), { recursive: true });
+    const result = await applySnapshot({
+      configEntries: [
+        { name: 'home/cordis.patch.yml', bytes: Buffer.from('- id: home\n  config: {}\n') },
+        { name: 'home/cordis.yml', bytes: Buffer.from('[]\n') },
+        { name: 'home/other.yml', bytes: Buffer.from('bad\n') },
+        { name: 'home/sub/cordis.patch.yml', bytes: Buffer.from('bad\n') },
+        { name: 'home/../cordis.patch.yml', bytes: Buffer.from('bad\n') },
+        { name: 'profile/cordis.patch.yml.bak', bytes: Buffer.from('bad\n') },
+      ],
+      pluginEntries: [],
+      pluginList: [],
+      profileDir: fx.profileDir,
+      dshHome: fx.dshHome,
+      backupsRoot: fx.backupsRoot,
+      backupKeep: 2,
+    });
+    assert.equal(
+      await readFile(path.join(fx.dshHome, 'cordis.patch.yml'), 'utf8'),
+      '- id: home\n  config: {}\n',
+    );
+    for (const warning of ['home/cordis.yml', 'home/other.yml', 'home/sub/cordis.patch.yml', 'home/../cordis.patch.yml', 'profile/cordis.patch.yml.bak']) {
+      assert.equal(result.warnings.some((item) => item.includes(warning)), true, `应拒绝并警告 ${warning}`);
+    }
+    assert.equal(existsSync(path.join(fx.dshHome, 'cordis.yml')), false);
+    assert.equal(existsSync(path.join(fx.dshHome, 'other.yml')), false);
+    assert.equal(existsSync(path.join(fx.dshHome, 'sub', 'cordis.patch.yml')), false);
+    assert.equal(existsSync(path.join(fx.root, 'cordis.patch.yml')), false, '路径穿越不得逃出目标根');
+    assert.equal(existsSync(path.join(fx.profileDir, 'cordis.patch.yml.bak')), false);
+  } finally {
+    await rm(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('applySnapshot：备份失败时在任何写入前中止（失败保护）', async () => {
+  const fx = await makeApplyFixture();
+  try {
+    const originalProfile = await readFile(path.join(fx.profileDir, 'package.json'), 'utf8');
+    await writeFile(path.join(fx.dshHome, 'cordis.patch.yml'), 'old-home\n');
+    const blockedBackupRoot = path.join(fx.root, 'blocked-backups');
+    await writeFile(blockedBackupRoot, 'a regular file cannot hold backup directories\n');
+    await assert.rejects(
+      applySnapshot({
+        configEntries: [
+          { name: 'profile/package.json', bytes: Buffer.from('{"name":"changed"}\n') },
+          { name: 'home/cordis.patch.yml', bytes: Buffer.from('new-home\n') },
+        ],
+        pluginEntries: [],
+        pluginList: [],
+        profileDir: fx.profileDir,
+        dshHome: fx.dshHome,
+        backupsRoot: blockedBackupRoot,
+        backupKeep: 2,
+      }),
+    );
+    assert.equal(await readFile(path.join(fx.profileDir, 'package.json'), 'utf8'), originalProfile);
+    assert.equal(await readFile(path.join(fx.dshHome, 'cordis.patch.yml'), 'utf8'), 'old-home\n');
+  } finally {
+    await rm(fx.root, { recursive: true, force: true });
+  }
+});
+
+test('RPC handler：同步操作互斥，并发下载第二个请求返回 BUSY，首个完成后释放', async () => {
+  // 确定远端存在一份完整可下载的快照，避免依赖前序用例的远端状态。
+  const dir = '/dav/dsh-sync/v1/default';
+  for (const name of ['manifest.json', 'config.zip', 'plugins.zip']) fixtures.files.delete(`${dir}/${name}`);
+  await uploadSnapshot(fixtures.ctx, fixtures.options);
+  const runtime = { busy: false };
+  const handler = createRpcHandler(fixtures.ctx, fixtures.config, runtime);
+  const first = handler('download', {}, undefined);
+  const second = handler('download', {}, undefined);
+  const [firstResult, secondResult] = await Promise.all([first, second]);
+  assert.equal(firstResult.ok, true, '首个下载应成功');
+  assert.equal(secondResult.ok, false, '并发下载必须被拒绝');
+  assert.equal(secondResult.error.code, 'BUSY');
+  assert.equal(runtime.busy, false, '操作完成后必须释放 busy');
 });
 
 test('applySnapshot：远端 _plugins.json 的 originalDir 不被直接采用', async () => {

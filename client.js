@@ -9,6 +9,10 @@
  * （见 index.js）。只有当 Host 提供该命名空间（Loader 行存在）时页面才会挂载，
  * 因此没有装这个插件的 profile 看不到任何痕迹。
  *
+ * 页面注册在官方「设置 → 插件」页的 `plugins.row.config` 槽位，key 为
+ * `dsh-webdav-sync#webdav-sync`（包名#行 id）：组合包页面里该行因此出现「配置」入口，
+ * 行详情页按 `view: 'summary' | 'page'` 分别渲染一句摘要与完整表单。
+ *
  * 这里的 `require` 只解析两个说明符 —— `react/jsx-runtime` 与
  * `@deepseek-ai/dsh-client-ui-primitives` —— 二者都是 shell 自身模块表中的静态模块。
  * 也就是说本页不能直接 `require('react')`：所有本地状态（动作进行中、RPC 结果、
@@ -212,13 +216,26 @@ window.__ModuleLoader__.load({
     const SETTINGS_NS = 'webdav-sync';
 
     /**
-     * 「内置插件配置」卡片插画的注册键。
+     * 官方插件页的行配置槽位与键（DSH 0.3.0-rc.4 的 PluginConfigViewProps 契约）。
+     *
+     * `plugins.row.config` 以 `<包名>#<行 id>` 为键；`plugins.bundle.config` 只用包名。
+     * 本包只有一行 Host 插件（cordis.patch.yml 的 id = webdav-sync，包名
+     * dsh-webdav-sync），所以行配置页的键固定为 `dsh-webdav-sync#webdav-sync`。
+     * 旧的内置插件列表槽位只供随附官方插件使用，这里不再注册。
+     */
+    const ROW_CONFIG_SLOT = 'plugins.row.config';
+    const ROW_CONFIG_KEY = 'dsh-webdav-sync#webdav-sync';
+
+    /**
+     * 全局插画注册表的兼容键（沿用行 id）。
      *
      * DSH 插件页的卡片插画由随附的 plugin-manager 客户端写死（只有 shell / agent-loop /
      * subagent / web-search 四个官方 id 的映射表），第三方插件没有声明入口；唯一的通道是
      * `globalThis.__DSH_PLUGIN_ITEM_ARTWORK__` 这个全局注册表 —— 它由 dsh-plugin-devkit 的
      * `scripts/patch-plugin-item-artwork.mjs` 给随附 bundle 补上查询逻辑。没打补丁的部署
      * 不会读它，注册只是往一个没人看的对象里写一个键，无副作用。
+     * 移入行配置页后，包根 `icon.svg` 仍负责官方插件页的卡片/行图标；这里保留登记是为了
+     * 兼容读取该注册表的插件页实现。
      */
     const ITEM_ARTWORK_ID = 'webdav-sync';
 
@@ -1302,13 +1319,11 @@ window.__ModuleLoader__.load({
       ctx.effect(
         () =>
           ctx.configForms.whileServed([SETTINGS_NS], () =>
-            ctx.slots.inject('plugins.item', () =>
+            ctx.slots.inject(ROW_CONFIG_SLOT, () =>
               ctx.slots.register(
                 {
-                  name: 'plugins.item',
-                  id: 'webdav-sync',
-                  order: 42,
-                  label: () => t('title'),
+                  name: ROW_CONFIG_SLOT,
+                  key: ROW_CONFIG_KEY,
                   locale: NS,
                   inject: () => card.inject()
                 },
@@ -1316,12 +1331,14 @@ window.__ModuleLoader__.load({
               )
             )
           ),
-        'dsh-webdav-sync: 设置页'
+        'dsh-webdav-sync: 行配置页'
       );
     }
 
     exports.NS = NS;
     exports.SETTINGS_NS = SETTINGS_NS;
+    exports.ROW_CONFIG_SLOT = ROW_CONFIG_SLOT;
+    exports.ROW_CONFIG_KEY = ROW_CONFIG_KEY;
     exports.apply = apply;
     exports.inject = inject;
     return module.exports;

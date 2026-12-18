@@ -12,7 +12,8 @@
  * - `config.zip`（配置文件）：
  *   - `profile/package.json`、`profile/cordis.patch.yml`、`profile/cordis.yml`、
  *     `profile/pnpm-lock.yaml`、`profile/pnpm-workspace.yaml`
- *   - `home/.credentials.yaml`（可由 `syncCredentials` 关闭）、`home/settings.yaml`、
+ *   - `home/cordis.patch.yml`（DSH 0.3.0-rc.4 的 home 级配置层，优先级高于 profile patch）、
+ *     `home/.credentials.yaml`（可由 `syncCredentials` 关闭）、`home/settings.yaml`、
  *     `home/settings.json`
  * - `plugins.zip`（插件包）：profile `dependencies` 里所有 `link:`/`file:` 本地插件包
  *   的源码目录（排除 `node_modules/`、`.git/`、`.scratch/`、日志），根下
@@ -114,7 +115,7 @@ export function resolveBaseUrl(options) {
 export const REMOTE_LAYOUT_VERSION = 'v1';
 
 /** 插件版本（与 package.json 对齐，测试会断言）。 */
-export const PLUGIN_VERSION = '0.1.12';
+export const PLUGIN_VERSION = '0.2.0';
 
 /** profile 目录里参与同步的配置文件。 */
 export const PROFILE_CONFIG_FILES = [
@@ -125,8 +126,17 @@ export const PROFILE_CONFIG_FILES = [
   'pnpm-workspace.yaml',
 ];
 
-/** `$DSH_HOME` 根目录里参与同步的配置文件。 */
-export const HOME_CONFIG_FILES = ['.credentials.yaml', 'settings.yaml', 'settings.json'];
+/**
+ * `$DSH_HOME` 根目录里参与同步的配置文件。
+ *
+ * `cordis.patch.yml` 是 DSH 0.3.0-rc.4 profile-boot 读取的 home 级补丁层：
+ * 应用顺序为 bundle patches → profile `cordis.patch.yml` → home
+ * `$DSH_HOME/cordis.patch.yml` → `--patch` overlays，后面的层覆盖前面的同名行；
+ * 因此它优先于 profile 自己的 patch（对同一行整块替换 config，不做深合并）。
+ * 只同步根目录下的这一个文件名，home 里的其它配置/子目录不进入快照。
+ * 与 `lib/apply.mjs` 的 `ALLOWED_HOME_FILES` 保持一致（测试断言防漂移）。
+ */
+export const HOME_CONFIG_FILES = ['.credentials.yaml', 'settings.yaml', 'settings.json', 'cordis.patch.yml'];
 
 /** 凭据文件名（开启 `syncCredentials` 时才同步）。 */
 export const CREDENTIALS_FILE = '.credentials.yaml';
@@ -1282,6 +1292,7 @@ export function shouldTriggerForPath(filename, scope) {
   const normalized = filename.replace(/\\/gu, '/');
   if (normalized.startsWith('node_modules') || normalized.startsWith('.plugin-manager')) return false;
   if (scope === 'home') {
+    // 含 home 级补丁层 $DSH_HOME/cordis.patch.yml；精确匹配单层文件名。
     return HOME_CONFIG_FILES.includes(normalized);
   }
   if (WATCHED_PROFILE_FILES.has(normalized)) return true;

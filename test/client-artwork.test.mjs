@@ -1,5 +1,5 @@
 /**
- * 「内置插件配置」卡片插画的一致性单测。
+ * 插件页插画注册表的一致性单测。
  *
  * 背景：DSH 插件页的整卡插画由随附的 plugin-manager 客户端写死了一张映射表
  * （只有 shell / agent-loop / subagent / web-search 四个官方 id），第三方插件没有
@@ -26,7 +26,7 @@ const packageRoot = path.resolve(testDir, '..');
 const clientPath = path.join(packageRoot, 'client.js');
 const iconPath = path.join(packageRoot, 'icon.svg');
 
-/** 槽位 id：与 Host 行的设置命名空间同名，也是插画注册键。 */
+/** 插件行 id：与 Host 行的设置命名空间同名，也是插画注册键。 */
 const SLOT_ID = 'webdav-sync';
 
 /** 图标准入上限，与 `readPluginMeta` 的 MAX_ICON_BYTES 一致。 */
@@ -86,10 +86,10 @@ function loadRegister() {
   return { register, sandbox, uri };
 }
 
-test('client.js 用槽位 id 作为插画注册键', () => {
+test('client.js 用插件行 id 作为插画注册键', () => {
   assert.ok(
     clientSource.includes(`const ITEM_ARTWORK_ID = '${SLOT_ID}';`),
-    'ITEM_ARTWORK_ID 必须等于 plugins.item 槽位 id',
+    'ITEM_ARTWORK_ID 必须等于插件行 id',
   );
 });
 
